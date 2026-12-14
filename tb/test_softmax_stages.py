@@ -107,7 +107,7 @@ STAGES = [
     Stage("S9 log w", "w_s9", 1, 4, False, "row", 1, lambda t, c: [t.log_w], valid="valid_s9"),
     Stage("S10 log2 frac Q0.10", "result_s10", 1, 16, False, "row", 3, lambda t, c: [t.log_frac_q10], valid="valid_s10"),
     Stage("S10 L=max+log2 Q8.7", "log_and_max", 1, 16, True, "row", 4, lambda t, c: [t.L], valid="valid_s10"),
-    Stage("OUT x-L Q8.7", "softmax_out", 16, 16, True, "row", 4, lambda t, c: t.out, valid="valid_s11"),
+    Stage("OUT x-L Q8.7", "softmax_out", 16, 16, True, "row", 4, lambda t, c: t.out, valid="valid_s10"),
     Stage("FINAL 2^out bf16", "final_out", 16, 16, False, "row", 0, lambda t, c: t.bf16, valid="out_valid"),
 ]
 WATCH = sorted({s.signal for s in STAGES} | {s.valid for s in STAGES if s.valid})

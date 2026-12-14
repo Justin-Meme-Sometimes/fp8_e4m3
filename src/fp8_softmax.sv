@@ -98,14 +98,13 @@ module fp8_softmax
     logic signed [15:0] softmax_out [0:15];
 
     // S11-S13: convert log2-softmax (Q8.7) back to bf16 probabilities
-    logic valid_s11, valid_s12, valid_s13;
+    logic valid_s11;
     logic signed [8:0]  k_s11 [0:15];       // integer part of out, floor
     logic        [3:0]  idx_s11 [0:15];     // LUT index (4 bits so idx+1 can't wrap)
     logic        [3:0]  w_s11 [0:15];       // interpolation weight
-    logic signed [8:0]  k_s12 [0:15];
-    logic signed [15:0] res_s12 [0:15];     // 2^frac, Q1.10
-    logic        [6:0]  mant_s13_pre;       // per-lane temporaries inside the comb loop
-    logic signed [8:0]  exp_s13_pre;
+    logic signed [15:0] res_s11 [0:15];     // 2^frac, Q1.10
+    logic        [6:0]  mant_s11_pre;       // per-lane temporaries inside the comb loop
+    logic signed [8:0]  exp_s11_pre;
     logic        [15:0] final_out_pre [0:15];
     logic        [15:0] final_out [0:15];   // bf16 probabilities, one per element
 
@@ -465,77 +464,72 @@ module fp8_softmax
     //then add bad to max to get the log and max so we get the final max value we want from the log + max
     assign log_and_max = clamp(18'($signed(((one_pos_s10 - 16'sd10) << 7))) + 18'(frac_q7) + 18'(updated_max_s10));
 
-    always_ff @(posedge clk, negedge rst_n) begin
-        if(!rst_n) begin
-            for(int j = 0; j < 16; j++) softmax_out[j] <= 0;
-        end else begin
-            if(valid_s10) begin
-                for(int j = 0; j < 16; j++) softmax_out[j] <= clamp(18'(s7_stored_values[j]) - 18'(log_and_max));
-            end
-        end
-    end
-
-    always_ff @(posedge clk, negedge rst_n) begin
-        if(!rst_n) begin
-            valid_s11 <= 0;
-        end else begin
-            if(valid_s10) begin
-                valid_s11 <= 1;
-            end else begin
-                valid_s11 <= 0;
-            end
-        end
-    end
-
-    always_ff @(posedge clk, negedge rst_n) begin
-        if(!rst_n) begin
-            for(int i = 0; i < 16; i++) begin
-                k_s11[i] <= 0;
-                idx_s11[i] <= 0;
-                w_s11[i] <= 0;
-            end
-            valid_s12 <= 0;
-        end else begin
-            if(valid_s11) begin
-                for(int i = 0; i < 16; i++)  begin
-                    k_s11[i] <= softmax_out[i][15:7];
-                    idx_s11[i] <= softmax_out[i][6:4];
-                    w_s11[i] <= softmax_out[i][3:0];
-                end
-            end
-            valid_s12 <= valid_s11;
-        end
-    end
-
-    always_ff @(posedge clk, negedge rst_n) begin
-        if(!rst_n) begin
-            for(int i = 0; i < 16; i++) begin
-               res_s12[i] <= 0; 
-               k_s12[i] <= 0;
-            end
-            valid_s13 <= 0;
-        end else begin
-            if(valid_s12) begin
-                for(int i = 0; i < 16; i++) begin
-                    k_s12[i] <= k_s11[i];
-                    res_s12[i] <= exp2_lut(idx_s11[i]) + ((w_s11[i] * $signed((exp2_lut(idx_s11[i]+1)) - $signed(exp2_lut(idx_s11[i])))) >> W_BITS);
-                end
-            end
-            valid_s13 <= valid_s12;
-        end
-    end
-
     always_comb begin
-        for(int i = 0; i < 16; i++) begin
-            mant_s13_pre = res_s12[i][9:3];
-            exp_s13_pre = k_s12[i] + 8'sd127;
-            if(exp_s13_pre <= 0) begin
+        for(int i = 0; i < 16; i++)  begin
+            softmax_out[i] = clamp(18'(s7_stored_values[i]) - 18'(log_and_max));
+            k_s11[i] = softmax_out[i][15:7];
+            idx_s11[i] = softmax_out[i][6:4];
+            w_s11[i] = softmax_out[i][3:0];
+            res_s11[i] = exp2_lut(idx_s11[i]) + ((w_s11[i] * $signed((exp2_lut(idx_s11[i]+1)) - $signed(exp2_lut(idx_s11[i])))) >> W_BITS);
+            mant_s11_pre = res_s11[i][9:3];
+            exp_s11_pre = k_s11[i] + 8'sd127;
+            if(exp_s11_pre <= 0) begin
                 final_out_pre[i] = 0;
             end else begin
-                final_out_pre[i] = {1'b0, exp_s13_pre[7:0], mant_s13_pre};
+                final_out_pre[i] = {1'b0, exp_s11_pre[7:0], mant_s11_pre};
             end
         end
     end
+
+    // always_ff @(posedge clk, negedge rst_n) begin
+    //     if(!rst_n) begin
+    //         for(int i = 0; i < 16; i++) begin
+    //             k_s11[i] <= 0;
+    //             idx_s11[i] <= 0;
+    //             w_s11[i] <= 0;
+    //         end
+    //         valid_s12 <= 0;
+    //     end else begin
+    //         if(valid_s11) begin
+    //             for(int i = 0; i < 16; i++)  begin
+    //                 k_s11[i] <= softmax_out[i][15:7];
+    //                 idx_s11[i] <= softmax_out[i][6:4];
+    //                 w_s11[i] <= softmax_out[i][3:0];
+    //             end
+    //         end
+    //         valid_s12 <= valid_s11;
+    //     end
+    // end
+
+    // always_ff @(posedge clk, negedge rst_n) begin
+    //     if(!rst_n) begin
+    //         for(int i = 0; i < 16; i++) begin
+    //            res_s12[i] <= 0; 
+    //            k_s12[i] <= 0;
+    //         end
+    //         valid_s13 <= 0;
+    //     end else begin
+    //         if(valid_s12) begin
+    //             for(int i = 0; i < 16; i++) begin
+    //                 k_s12[i] <= k_s11[i];
+    //                 res_s12[i] <= exp2_lut(idx_s11[i]) + ((w_s11[i] * $signed((exp2_lut(idx_s11[i]+1)) - $signed(exp2_lut(idx_s11[i])))) >> W_BITS);
+    //             end
+    //         end
+    //         valid_s13 <= valid_s12;
+    //     end
+    // end
+
+    // always_comb begin
+    //     for(int i = 0; i < 16; i++) begin
+    //         mant_s13_pre = res_s12[i][9:3];
+    //         exp_s13_pre = k_s12[i] + 8'sd127;
+    //         if(exp_s13_pre <= 0) begin
+    //             final_out_pre[i] = 0;
+    //         end else begin
+    //             final_out_pre[i] = {1'b0, exp_s13_pre[7:0], mant_s13_pre};
+    //         end
+    //     end
+    // end
 
     always_ff @(posedge clk, negedge rst_n) begin
         if(!rst_n) begin
@@ -544,12 +538,12 @@ module fp8_softmax
             end
             out_valid <= 0;
         end else begin
-            if(valid_s13) begin
+            if(valid_s10) begin
                 for(int i = 0; i < 16; i++) begin
                     final_out[i] <= final_out_pre[i];
                 end
             end
-            out_valid <= valid_s13;
+            out_valid <= valid_s10;
         end
     end
 
