@@ -33,6 +33,7 @@ DIRECTED_ROWS = [
     [-float(i) for i in range(16)],
     [0.0] * 15 + [10.0],
     [-5.0] * 15 + [5.0],
+    [255.0] * 8 + [-255.0] * 8,                # largest variance: V ~ 2^38, needs the full var width
 ]
 EXTREME_ROWS = [[v] * 16 for v in (0.0, 3.0, -100.0, 255.0, -255.0)]   # var = 0, only eps survives
 OUTLIER_ROWS = [[random.Random(i).uniform(-1, 1) for _ in range(15)] + [50.0] for i in range(5)]
@@ -60,16 +61,16 @@ ALL_STAGES = [
     Stage("S1 c2 chunk sum x^2", "s1_sq_chunk", 1, 33, True, "chunk", 0, lambda t, c: [t.c2[c]], lat=1),
     Stage("S2 running S1", "s2_ins_sum", 1, 20, True, "chunk", 0, lambda t, c: [t.s1[c]], lat=2),
     Stage("S2 running S2", "s2_sq_sum", 1, 35, True, "chunk", 0, lambda t, c: [t.s2[c]], lat=2),
-    Stage("S3 mu Q8.7", "s3_mu", 1, 16, True, "row", 0, lambda t, c: [t.mu], valid="s3_out_valid"),
-    Stage("S3 V = 16*S2 - S1^2", "s3_v", 1, 36, True, "row", 0, lambda t, c: [t.v], valid="s3_out_valid"),
-    Stage("S3 V + eps", "s3_v_eps", 1, 36, True, "row", 0, lambda t, c: [t.v_eps], valid="s3_out_valid"),
-    Stage("S4 one_pos p", "s4_one_pos", 1, 16, False, "row", 0, lambda t, c: [t.one_pos], valid="s4_valid"),
-    Stage("S4 log idx", "s4_idx", 1, 4, False, "row", 0, lambda t, c: [t.log_idx], valid="s4_valid"),
-    Stage("S4 log w", "s4_w", 1, 4, False, "row", 0, lambda t, c: [t.log_w], valid="s4_valid"),
-    Stage("S4 log2 frac Q0.10", "s4_frac", 1, 16, False, "row", 0, lambda t, c: [t.log_frac_q10], valid="s4_valid"),
-    Stage("S5 rsqrt exp e Q8.7", "s5_e", 1, 16, True, "row", 0, lambda t, c: [t.e], valid="s5_valid"),
-    Stage("S6 d = x - mu", "s6_d", 16, 16, True, "row", 0, lambda t, c: t.d, valid="s6_valid"),
-    Stage("S8 l = log2|d| + e", "s8_l", 16, 16, True, "row", 0, lambda t, c: t.l, valid="s8_valid"),
+    Stage("S3 mu Q8.7", "s3_mean", 1, 16, True, "row", 0, lambda t, c: [t.mu], valid="s4_valid"),
+    Stage("S3 V = 16*S2 - S1^2", "s3_var", 1, 39, True, "row", 0, lambda t, c: [t.v], valid="s4_valid"),
+    Stage("S3 V + eps", "s3_var_eps", 1, 39, True, "row", 0, lambda t, c: [t.v_eps], valid="s4_valid"),
+    Stage("S4 one_pos p", "s4_one_pos", 1, 16, False, "row", 0, lambda t, c: [t.one_pos], valid="s5_valid"),
+    Stage("S4 log idx", "s4_idx", 1, 4, False, "row", 0, lambda t, c: [t.log_idx], valid="s5_valid"),
+    Stage("S4 log w", "s4_w", 1, 4, False, "row", 0, lambda t, c: [t.log_w], valid="s5_valid"),
+    Stage("S4 log2 frac Q0.10", "s4_frac", 1, 16, False, "row", 0, lambda t, c: [t.log_frac_q10], valid="s5_valid"),
+    Stage("S5 rsqrt exp e Q8.7", "s5_e", 1, 16, True, "row", 0, lambda t, c: [t.e], valid="s6_valid"),
+    Stage("S6 d = x - mu", "s6_d", 16, 16, True, "row", 0, lambda t, c: t.d, valid="s7_valid"),
+    Stage("S8 l = log2|d| + e", "s8_l", 16, 16, True, "row", 0, lambda t, c: t.l, valid="s9_valid"),
     Stage("FINAL y bf16", "out", 16, 16, False, "row", 0, lambda t, c: t.bf16, valid="out_valid"),
 ]
 

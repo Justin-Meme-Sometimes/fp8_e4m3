@@ -25,7 +25,7 @@ module fp8_layernorm
     logic                    s3_valid;         
 
     logic signed [36:0] s3_mean;
-    logic signed [36:0] s3_var;
+    logic signed [38:0] s3_var;
     logic s4_valid;
 
 
@@ -94,12 +94,20 @@ module fp8_layernorm
             if(s2_valid) begin
                 if(s2_iter == 3) begin
                     s3_valid <= 1;
+                    s2_ins_sum <= s2_ins_sum + s1_ins_chunk;
+                    s2_sq_sum <= s2_sq_sum + s1_sq_chunk;
+                end else if(s2_iter == 0) begin 
+                    s2_ins_sum <= s1_ins_chunk;
+                    s2_sq_sum <=  s1_sq_chunk;
+                    s3_valid <= 0;
                 end else begin
                     s3_valid <= 0;
+                    s2_ins_sum <= s2_ins_sum + s1_ins_chunk;
+                    s2_sq_sum <= s2_sq_sum + s1_sq_chunk;
                 end
-                s2_ins_sum <= s2_ins_sum + s1_ins_chunk;
-                s2_sq_sum <= s2_sq_sum + s1_sq_chunk;
                 s2_iter <= s2_iter + 1;
+            end else begin
+                s3_valid <= 0;
             end
         end
     end
@@ -110,7 +118,7 @@ module fp8_layernorm
             s3_var  <= 0;
         end else begin
             if(s3_valid) begin
-                s3_mean <= s2_ins_sum >> 4;
+                s3_mean <= s2_ins_sum >>> 4;
                 s3_var  <= (s2_sq_sum << 4)  - (s2_ins_sum * s2_ins_sum);
                 s4_valid <= s3_valid;
             end else begin
