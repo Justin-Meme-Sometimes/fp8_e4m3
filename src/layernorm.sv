@@ -28,6 +28,26 @@ module fp8_layernorm
     logic signed [38:0] s3_var;
     logic s4_valid;
 
+    // ---- S4: V' = V + eps, leading-one split, log2 fraction (comb off s3_var) ----
+    logic signed [38:0] var_p;      // V + eps_const
+    logic [5:0]         one_pos;    // leading-one position of var_p, 5..38
+    logic [45:0]        f_frac;     // (var_p << 7) >> one_pos; low 7 bits are the mantissa
+    logic [3:0]         idx, w;     // LUT index (top 3 mantissa bits) and interpolation weight
+    logic [15:0]        p;          // log2 fraction, Q0.10
+
+
+
+    logic signed [38:0] s5_var_p;      // V + eps_const
+    logic [5:0]         s5_one_pos;    // leading-one position of var_p, 5..38
+    logic [45:0]        s5_f_frac;     // (var_p << 7) >> one_pos; low 7 bits are the mantissa
+    logic [3:0]         s5_idx, s5_w;     // LUT index (top 3 mantissa bits) and interpolation weight
+    logic [15:0]        s5_p;          // log2 fraction, Q0.10
+    logic [15:0]        s5_f;          // log2 fraction, Q0.7 (p >> 3)
+    logic [15:0]        s5_f_7;
+    logic               s5_valid;
+    logic [15:0]        f, f_7;        // S4 comb: log2 fraction Q0.10 and Q0.7 (f >> 3)
+    logic signed [15:0] s5_e;          // rsqrt exponent e = ((22 - one_pos)*128 - f_7) >> 1, Q8.7
+
 
     function automatic logic [10:0] log2_lut(
         input logic [3:0] addr
@@ -126,7 +146,44 @@ module fp8_layernorm
             end
         end
     end
-        
+
+    always_comb begin
+        var_p = s3_var + 42;
+        one_pos = 0;
+        idx = 0;
+        w = 0;
+        for(int i = 0; i < 39; i++) begin
+            if(var_p[i]) begin
+                one_pos = i; //priority encoder for the MSB on
+            end
+        end
+        //It's alright
+        f_frac = ((46'(var_p) << 7) >> one_pos); // this is a hardware split
+        idx = f_frac[6:4];   // top 3 bits -> which edge pair
+        w   = f_frac[3:0];
+        f = log2_lut(idx) + ((w * $signed((log2_lut(idx+1)) - $signed(log2_lut(idx)))) >> W_BITS);
+        f_7 = f >> 3;
+    end
+    
+    always_ff @(posedge clk, negedge rst_n) begin
+        if(!rst_n) begin
+            s5_one_pos <= 0;            // leading-one position of var_p, 5..38
+            s5_f_7       <= 0;          // log2 fraction, Q0.10
+            s5_f       <= 0;
+            s5_valid   <= 0;
+            s5_e       <= 0;
+        end else begin
+            if(s4_valid) begin
+                s5_e <= ((22 - $signed({1'b0, one_pos})) * 128 - $signed({1'b0, f_7})) >>> 1;
+                s5_f <= f;
+                s5_f_7 <= f_7;
+                s5_valid <= 1;
+                s5_one_pos <= one_pos;
+            end else begin
+                s5_valid <= 0;
+            end
+        end
+    end
     
 
 

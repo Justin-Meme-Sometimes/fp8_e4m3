@@ -33,10 +33,34 @@ DIRECTED_ROWS = [
     [-float(i) for i in range(16)],
     [0.0] * 15 + [10.0],
     [-5.0] * 15 + [5.0],
+    [2.0] * 8 + [-2.0] * 8,                    # sigma^2 = 4  -> p = 24, f = 0, e = -128 (rsqrt = 1/2)
+    [0.5] * 8 + [-0.5] * 8,                    # sigma^2 = 1/4 -> p = 20, f = 0, e = +128 (rsqrt = 2)
     [255.0] * 8 + [-255.0] * 8,                # largest variance: V ~ 2^38, needs the full var width
 ]
 EXTREME_ROWS = [[v] * 16 for v in (0.0, 3.0, -100.0, 255.0, -255.0)]   # var = 0, only eps survives
-OUTLIER_ROWS = [[random.Random(i).uniform(-1, 1) for _ in range(15)] + [50.0] for i in range(5)]
+def _outlier_row(i: int) -> list[float]:
+    rng = random.Random(i)
+    return [rng.uniform(-1, 1) for _ in range(15)] + [50.0]
+
+
+OUTLIER_ROWS = [_outlier_row(i) for i in range(5)]
+# S4 cases: one_pos of V + eps should hit every value from 5 (V ~ 0, only eps) up to 37 (+-255 rows).
+# V = sigma^2 * 2^22, so amplitude 2^(k/2) gives p ~ k + 20; sweep k in half-octave steps.
+TINY_VAR_ROWS = [
+    [0.0] * 15 + [1 / 128],                    # one LSB of difference: V = 15 * 2^4 ... only eps and a sliver
+    [0.0] * 8 + [1 / 128] * 8,
+    [0.0] * 8 + [2 / 128] * 8,
+    [1.0] * 15 + [1.0 + 1 / 128],
+]
+def _sweep_row(k: int, j: int) -> list[float]:
+    rng = random.Random(100 * k + j)              # one generator per row, not per element
+    amp = 2.0 ** (k / 2)
+    return [rng.uniform(-amp, amp) for _ in range(16)]
+
+
+SWEEP_ROWS = [_sweep_row(k, j) for k in range(-14, 16) for j in range(2)]
+# V' exactly on, just below and just above a power of two (idx/w edge cases: mantissa all 0s / all 1s)
+POW2_ROWS = [[a] * 8 + [-a] * 8 for a in (1 / 128, 2 / 128, 0.5, 1.0, 2.0, 4.0, 16.0, 64.0, 128.0)]
 RANDOM_SETS = [(1.0, 30), (6.0, 30), (60.0, 30)]                      # (range, count)
 OFFSET_ROWS = 15                                                      # 100 + U(-1, 1)
 
@@ -63,12 +87,15 @@ ALL_STAGES = [
     Stage("S2 running S2", "s2_sq_sum", 1, 35, True, "chunk", 0, lambda t, c: [t.s2[c]], lat=2),
     Stage("S3 mu Q8.7", "s3_mean", 1, 16, True, "row", 0, lambda t, c: [t.mu], valid="s4_valid"),
     Stage("S3 V = 16*S2 - S1^2", "s3_var", 1, 39, True, "row", 0, lambda t, c: [t.v], valid="s4_valid"),
-    Stage("S3 V + eps", "s3_var_eps", 1, 39, True, "row", 0, lambda t, c: [t.v_eps], valid="s4_valid"),
-    Stage("S4 one_pos p", "s4_one_pos", 1, 16, False, "row", 0, lambda t, c: [t.one_pos], valid="s5_valid"),
-    Stage("S4 log idx", "s4_idx", 1, 4, False, "row", 0, lambda t, c: [t.log_idx], valid="s5_valid"),
-    Stage("S4 log w", "s4_w", 1, 4, False, "row", 0, lambda t, c: [t.log_w], valid="s5_valid"),
-    Stage("S4 log2 frac Q0.10", "s4_frac", 1, 16, False, "row", 0, lambda t, c: [t.log_frac_q10], valid="s5_valid"),
-    Stage("S5 rsqrt exp e Q8.7", "s5_e", 1, 16, True, "row", 0, lambda t, c: [t.e], valid="s6_valid"),
+    Stage("S3 V + eps", "var_p", 1, 39, True, "row", 0, lambda t, c: [t.v_eps], valid="s4_valid"),
+    Stage("S4 one_pos p", "one_pos", 1, 16, False, "row", 0, lambda t, c: [t.one_pos], valid="s4_valid"),
+    Stage("S4 log idx", "idx", 1, 4, False, "row", 0, lambda t, c: [t.log_idx], valid="s4_valid"),
+    Stage("S4 log w", "w", 1, 4, False, "row", 0, lambda t, c: [t.log_w], valid="s4_valid"),
+    Stage("S4 log2 frac Q0.10", "f", 1, 16, False, "row", 0, lambda t, c: [t.log_frac_q10], valid="s4_valid"),
+    # S5: S4 results registered, then e = ((22 - p)*128 - f7) >> 1
+    Stage("S5 one_pos (reg)", "s5_one_pos", 1, 6, False, "row", 0, lambda t, c: [t.one_pos], valid="s5_valid"),
+    Stage("S5 f Q0.7", "s5_f_7", 1, 16, False, "row", 0, lambda t, c: [t.log_frac_q10 >> 3], valid="s5_valid"),
+    Stage("S5 rsqrt exp e Q8.7", "s5_e", 1, 16, True, "row", 0, lambda t, c: [t.e], valid="s5_valid"),
     Stage("S6 d = x - mu", "s6_d", 16, 16, True, "row", 0, lambda t, c: t.d, valid="s7_valid"),
     Stage("S8 l = log2|d| + e", "s8_l", 16, 16, True, "row", 0, lambda t, c: t.l, valid="s9_valid"),
     Stage("FINAL y bf16", "out", 16, 16, False, "row", 0, lambda t, c: t.bf16, valid="out_valid"),
@@ -274,6 +301,9 @@ async def layernorm_stage_by_stage(dut):
     rows += DIRECTED_ROWS;  labels += ["directed"] * len(DIRECTED_ROWS)
     rows += EXTREME_ROWS;   labels += ["all-equal"] * len(EXTREME_ROWS)
     rows += OUTLIER_ROWS;   labels += ["outlier"] * len(OUTLIER_ROWS)
+    rows += TINY_VAR_ROWS;  labels += ["tiny var"] * len(TINY_VAR_ROWS)
+    rows += POW2_ROWS;      labels += ["pow2 var"] * len(POW2_ROWS)
+    rows += SWEEP_ROWS;     labels += ["sweep 2^k"] * len(SWEEP_ROWS)
     for rng, count in RANDOM_SETS:
         rows += [[random.uniform(-rng, rng) for _ in range(16)] for _ in range(count)]
         labels += [f"rand +-{rng:g}"] * count
@@ -281,6 +311,11 @@ async def layernorm_stage_by_stage(dut):
     labels += ["big offset"] * OFFSET_ROWS
     limit = int(os.environ.get("LN_ROWS", len(rows)))
     rows, labels = rows[:limit], labels[:limit]
+
+    trs = [trace_row(r) for r in rows]
+    ps = sorted({t.one_pos for t in trs})
+    dut._log.info(f"{len(rows)} rows; one_pos of V+eps covered: {ps}")
+    dut._log.info(f"e (rsqrt exponent, Q8.7) range over the rows: {min(t.e for t in trs)} .. {max(t.e for t in trs)}")
 
     await reset(dut)
 
