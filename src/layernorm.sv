@@ -1,5 +1,5 @@
 //fp_softmax used for softmax and layernorm
-module fp8_softmax 
+module fp8_layernorm
     #(parameter MAX_WIDTH = 16)
     (
     input logic clk,
@@ -13,86 +13,20 @@ module fp8_softmax
     output logic out_valid);
 
     localparam int W_BITS = 4;
+    logic signed [3:0][31:0] s1_sq_buff_pre;                      // x*x per lane, comb
+    logic signed [17:0]      s1_ins_chunk;                        // c1 = sum of 4 x          (4*2^15 < 2^17)
+    logic signed [32:0]      s1_sq_chunk, s1_ins_chunk_pre, s1_sq_chunk_pre;      // c2 = sum of 4 x^2        (4*2^30 = 2^32)
+    logic                    s2_valid;
 
-    logic signed [15:0] max;
-    logic signed [3:0][15:0] ins_s2;
-    logic signed [3:0][15:0] ins_s3_sub;
-    logic signed [15:0] sub_val;
-    logic signed [15:0] sum_0, sum_1, prelog_sum;
 
-    logic [15:0] sum;
+    logic signed [19:0]      s2_ins_sum;       // S1 = sum of 16 x         (16*2^15 = 2^19)
+    logic signed [34:0]      s2_sq_sum;        // S2 = sum of 16 x^2       (16*2^30 = 2^34)
+    logic [1:0]              s2_iter;        
+    logic                    s3_valid;         
 
-    logic signed [15:0] updated_max, old_max;
-
-    logic signed [15:0] updated_max_s2, old_max_s2;
-    logic signed [15:0] updated_max_s3, old_max_s3_p;
-    logic signed [15:0] updated_max_s4, old_max_s4_p;
-    logic signed [15:0] s5_updated_max, s5_old_max;
-    logic signed [15:0] s6_updated_max, s6_old_max;
-
-    logic signed [3:0][15:0] sub_result_s3;
-    logic signed [15:0] old_max_s3, max_s3, sum_s3;
-    logic signed [15:0] old_max_s4, max_s4;
-    logic signed [3:0][3:0] idx_s4;
-    logic signed [3:0][3:0] w_s4;
-    logic signed [3:0][15:0] k_s4;
-    logic signed [3:0][15:0] ins_s5;
-    logic signed [3:0][15:0] results_s5, result_s5;
-    logic signed [3:0][15:0] shifted_value_s5;
-    logic signed [3:0][15:0] s5_k;
-    logic signed [15:0] sum_s4, sum_s5, sum_s6, sum_s7, sum_s7_pre;
-    logic signed [3:0][15:0] ins_s6;
-    logic signed [3:0][15:0] shifted_value_s6;
-    logic signed [3:0][15:0] ins_s7;
-    logic signed [31:0] shifted_value_s7;
-
-    logic signed [3:0][15:0] ins_s3, ins_s4;
-
-    logic valid_s2, valid_s3, valid_s4, valid_s5, valid_s6;
-    logic in_valid;
-    assign in_valid = valid_s6;
-
-    logic [4:0] s7_curr_val_stored;
-    logic s7_inc_max_cnt;
-    logic signed [15:0] s7_stored_values [0:15];
-
-    logic s6_inc_max_cnt;
-    logic [4:0] max_count_cnt;
-
-    // S7 valid/max pipe signals
-    logic signed [15:0] s7_updated_max;
-    logic s7_valid;
-
-    // S8
-    //logic signed [15:0] s8_stored_values [0:15];
-    logic signed [15:0] s8_sum;
-    logic signed [15:0] s8_updated_max;
-    logic s8_valid;
-
-    // log2 split (combinational)
-    logic signed [15:0] one_pos, f, f_frac;
-    logic [3:0]  idx, w;
-
-    // S9
-    logic signed [3:0]  idx_s9, w_s9;
-    logic signed [15:0] one_pos_s9, updated_max_s9;
-    //logic signed [15:0] stored_values_s9 [0:15];
-    logic valid_s9;
-
-    // S10
-    logic signed [31:0] result_s10, one_pos_s10, updated_max_s10;
-    //logic signed [15:0] stored_values_s10 [0:15];
-    logic valid_s10;
-
-    logic signed [15:0] log_result, log_and_max;
-
-    logic signed [15:0] sub_s7, s7_res, rescale_factor_s7;
-    logic signed [31:0] product;
-    logic signed [8:0] s7_k;
-    logic signed [20:0] int_sum_s7;
-    logic [3:0] s7_idx;
-    logic [3:0] s7_w;
-    logic done_computing, fsm_start, first, softmax_computing, softmax_clr;
+    logic signed [36:0] s3_mean;
+    logic signed [36:0] s3_var;
+    logic s4_valid;
 
 
     function automatic logic [10:0] log2_lut(
@@ -126,6 +60,66 @@ module fp8_softmax
             4'd8: exp2_lut = 13'h800;  // f=2.000  log2=1.000000
         endcase
     endfunction
+
+    always_comb begin
+        for(int i = 0; i < 4; i++) begin
+            s1_sq_buff_pre[i] = $signed(ins[i]) * $signed(ins[i]);
+        end
+        s1_sq_chunk_pre =  $signed(s1_sq_buff_pre[0]) + $signed(s1_sq_buff_pre[1]) + $signed(s1_sq_buff_pre[2]) + $signed(s1_sq_buff_pre[3]);
+        s1_ins_chunk_pre = $signed(ins[0]) + $signed(ins[1]) + $signed(ins[2]) + $signed(ins[3]);
+    end
+
+    always_ff @(posedge clk, negedge rst_n) begin
+        if(!rst_n) begin
+            s2_valid <= 0;
+            s1_ins_chunk <= 0;
+            s1_sq_chunk <= 0;
+        end else begin
+            if(valid) begin
+                s1_ins_chunk <= s1_ins_chunk_pre;
+                s1_sq_chunk  <= s1_sq_chunk_pre;
+                s2_valid <= valid;
+            end else begin
+                s2_valid <= 0;
+            end
+        end
+    end
+
+    always_ff @(posedge clk, negedge rst_n) begin
+        if(!rst_n) begin
+            s2_ins_sum <= 0;
+            s2_sq_sum  <= 0;
+            s2_iter <= 0;
+        end else begin
+            if(s2_valid) begin
+                if(s2_iter == 3) begin
+                    s3_valid <= 1;
+                end else begin
+                    s3_valid <= 0;
+                end
+                s2_ins_sum <= s2_ins_sum + s1_ins_chunk;
+                s2_sq_sum <= s2_sq_sum + s1_sq_chunk;
+                s2_iter <= s2_iter + 1;
+            end
+        end
+    end
+
+    always_ff @(posedge clk, negedge rst_n) begin
+        if(!rst_n) begin
+            s3_mean <= 0;
+            s3_var  <= 0;
+        end else begin
+            if(s3_valid) begin
+                s3_mean <= s2_ins_sum >> 4;
+                s3_var  <= (s2_sq_sum << 4)  - (s2_ins_sum * s2_ins_sum);
+                s4_valid <= s3_valid;
+            end else begin
+                s4_valid <= 0;
+            end
+        end
+    end
+        
+    
 
 
 
